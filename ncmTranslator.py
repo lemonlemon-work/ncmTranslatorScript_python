@@ -7,7 +7,6 @@ import base64
 import json
 import os
 import logging
-import urllib 
 import requests
 import time
 
@@ -15,7 +14,6 @@ from Crypto.Cipher import AES
 from mutagen.mp3 import MP3
 from mutagen.id3 import ID3, APIC, error
 from mutagen.flac import FLAC, Picture
-from mutagen import File as MutagenFile
 
 music_suffix_list = ['mp3', 'wav', 'ape', 'flac']
 
