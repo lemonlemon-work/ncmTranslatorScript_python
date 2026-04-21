@@ -19,39 +19,46 @@ from mutagen import File as MutagenFile
 
 music_suffix_list = ['mp3', 'wav', 'ape', 'flac', 'MP3', 'WAV', 'APE', 'FLAC']
 
-def embed_cover(audio_path, cover_path, format):
+def embed_cover(audio_path, cover_data, format):
     try:
-        if not os.path.exists(cover_path):
-            print(f'封面文件不存在: {cover_path}')
+        if not cover_data or len(cover_data) == 0:
+            print(f'封面数据为空，无法嵌入')
             return False
         
-        with open(cover_path, 'rb') as f:
-            cover_data = f.read()
-        
         if format.lower() == 'mp3':
-            audio = MP3(audio_path, ID3=ID3)
+            try:
+                audio = MP3(audio_path, ID3=ID3)
+            except error:
+                audio = MP3(audio_path)
+                audio.add_tags()
+            
             if not audio.tags:
                 audio.add_tags()
+            
+            audio.tags.delall('APIC')
             
             audio.tags.add(
                 APIC(
                     encoding=3,
                     mime='image/jpeg',
                     type=3,
-                    desc='Front Cover',
+                    desc='',
                     data=cover_data
                 )
             )
-            audio.save()
+            audio.save(v2_version=3)
             print(f'封面已嵌入到MP3文件: {audio_path}')
             return True
         
         elif format.lower() == 'flac':
             audio = FLAC(audio_path)
+            
+            audio.clear_pictures()
+            
             picture = Picture()
             picture.type = 3
             picture.mime = 'image/jpeg'
-            picture.desc = 'Front Cover'
+            picture.desc = ''
             picture.data = cover_data
             audio.add_picture(picture)
             audio.save()
@@ -64,6 +71,8 @@ def embed_cover(audio_path, cover_path, format):
     
     except Exception as e:
         print(f'嵌入封面时出错: {e}')
+        import traceback
+        traceback.print_exc()
         return False
 
 def dump(file_path, file_name_no_suffix):
@@ -138,15 +147,22 @@ def dump(file_path, file_name_no_suffix):
     f.close()
     
     audio_file_path = os.path.join(os.path.split(file_path)[0], file_name)
-    cover_file_path = os.path.join(os.path.split(file_path)[0], file_name_no_suffix) + '.jpg'
     
-    try:
-        urllib.request.urlretrieve(meta_data['albumPic'], cover_file_path)
-        print(f'专辑图片已下载: {cover_file_path}')
-        
-        embed_cover(audio_file_path, cover_file_path, meta_data['format'])
-    except Exception as e:
-        print('下载或嵌入专辑图片出错', e)
+    if image_data and len(image_data) > 0:
+        print(f'使用NCM文件中提取的封面图片，大小: {len(image_data)} 字节')
+        embed_cover(audio_file_path, image_data, meta_data['format'])
+    else:
+        print('NCM文件中没有找到封面图片，尝试从网络下载...')
+        try:
+            response = requests.get(meta_data['albumPic'], timeout=10)
+            if response.status_code == 200:
+                cover_data = response.content
+                print(f'从网络下载封面图片成功，大小: {len(cover_data)} 字节')
+                embed_cover(audio_file_path, cover_data, meta_data['format'])
+            else:
+                print(f'从网络下载封面图片失败，状态码: {response.status_code}')
+        except Exception as e:
+            print(f'从网络下载封面图片出错: {e}')
 
 def file_extension(path):
     return os.path.splitext(path)[1]
