@@ -17,7 +17,7 @@ from mutagen.id3 import ID3, APIC, error
 from mutagen.flac import FLAC, Picture
 from mutagen import File as MutagenFile
 
-music_suffix_list = ['mp3', 'wav', 'ape', 'flac', 'MP3', 'WAV', 'APE', 'FLAC']
+music_suffix_list = ['mp3', 'wav', 'ape', 'flac']
 
 def embed_cover(audio_path, cover_data, format):
     try:
@@ -171,13 +171,15 @@ def file_no_extension(path):
     return os.path.splitext(path)[0]
 
 def file_exist(file_name, file_list, file_list_path):
+    base_name = file_no_extension(file_name)
     for file in file_list:
         if (os.path.isdir(os.path.join(file_list_path, file))):
             # print('######### 文件夹, 跳过')
             continue
-        for suffix in music_suffix_list:
-            if (file_no_extension(file_name) + "." + suffix) == file:
-                return True;
+        file_base = file_no_extension(file)
+        file_ext = file_extension(file).lstrip('.').lower()
+        if file_base == base_name and file_ext in music_suffix_list:
+            return True;
     return False;
 
 def recursion(file_name, root_dir, file_list):
