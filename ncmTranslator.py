@@ -7,13 +7,72 @@ import base64
 import json
 import os
 import logging
-import urllib 
 import requests
 import time
 
 from Crypto.Cipher import AES
+from mutagen.mp3 import MP3
+from mutagen.id3 import ID3, APIC, error
+from mutagen.flac import FLAC, Picture
 
-music_suffix_list = ['mp3', 'wav', 'ape', 'flac', 'MP3', 'WAV', 'APE', 'FLAC']
+music_suffix_list = ['mp3', 'wav', 'ape', 'flac']
+
+def embed_cover(audio_path, cover_data, format):
+    try:
+        if not cover_data or len(cover_data) == 0:
+            print(f'封面数据为空，无法嵌入')
+            return False
+        
+        if format.lower() == 'mp3':
+            try:
+                audio = MP3(audio_path, ID3=ID3)
+            except error:
+                audio = MP3(audio_path)
+                audio.add_tags()
+            
+            if not audio.tags:
+                audio.add_tags()
+            
+            audio.tags.delall('APIC')
+            
+            audio.tags.add(
+                APIC(
+                    encoding=3,
+                    mime='image/jpeg',
+                    type=3,
+                    desc='',
+                    data=cover_data
+                )
+            )
+            audio.save(v2_version=3)
+            print(f'封面已嵌入到MP3文件: {audio_path}')
+            return True
+        
+        elif format.lower() == 'flac':
+            audio = FLAC(audio_path)
+            
+            audio.clear_pictures()
+            
+            picture = Picture()
+            picture.type = 3
+            picture.mime = 'image/jpeg'
+            picture.desc = ''
+            picture.data = cover_data
+            audio.add_picture(picture)
+            audio.save()
+            print(f'封面已嵌入到FLAC文件: {audio_path}')
+            return True
+        
+        else:
+            print(f'不支持的音频格式: {format}，封面嵌入跳过')
+            return False
+    
+    except Exception as e:
+        print(f'嵌入封面时出错: {e}')
+        import traceback
+        traceback.print_exc()
+        return False
+
 def dump(file_path, file_name_no_suffix):
     core_key = binascii.a2b_hex("687A4852416D736F356B496E62617857")
     meta_key = binascii.a2b_hex("2331346C6A6B5F215C5D2630553C2728")
@@ -84,10 +143,24 @@ def dump(file_path, file_name_no_suffix):
         m.write(chunk)
     m.close()
     f.close()
-    try:
-        urllib.request.urlretrieve(meta_data['albumPic'], os.path.join(os.path.split(file_path)[0], file_name_no_suffix) + '.jpg');
-    except Exception as e:
-        print('下载专辑图片出错', e)
+    
+    audio_file_path = os.path.join(os.path.split(file_path)[0], file_name)
+    
+    if image_data and len(image_data) > 0:
+        print(f'使用NCM文件中提取的封面图片，大小: {len(image_data)} 字节')
+        embed_cover(audio_file_path, image_data, meta_data['format'])
+    else:
+        print('NCM文件中没有找到封面图片，尝试从网络下载...')
+        try:
+            response = requests.get(meta_data['albumPic'], timeout=10)
+            if response.status_code == 200:
+                cover_data = response.content
+                print(f'从网络下载封面图片成功，大小: {len(cover_data)} 字节')
+                embed_cover(audio_file_path, cover_data, meta_data['format'])
+            else:
+                print(f'从网络下载封面图片失败，状态码: {response.status_code}')
+        except Exception as e:
+            print(f'从网络下载封面图片出错: {e}')
 
 def file_extension(path):
     return os.path.splitext(path)[1]
@@ -96,13 +169,15 @@ def file_no_extension(path):
     return os.path.splitext(path)[0]
 
 def file_exist(file_name, file_list, file_list_path):
+    base_name = file_no_extension(file_name)
     for file in file_list:
         if (os.path.isdir(os.path.join(file_list_path, file))):
             # print('######### 文件夹, 跳过')
             continue
-        for suffix in music_suffix_list:
-            if (file_no_extension(file_name) + "." + suffix) == file:
-                return True;
+        file_base = file_no_extension(file)
+        file_ext = file_extension(file).lstrip('.').lower()
+        if file_base == base_name and file_ext in music_suffix_list:
+            return True;
     return False;
 
 def recursion(file_name, root_dir, file_list):
