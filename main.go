@@ -348,6 +348,19 @@ func embedCover(audioPath string, coverData []byte, format string) bool {
 
 	format = strings.ToLower(format)
 
+	// 检查是否是支持的格式
+	supportedFormats := map[string]bool{
+		"mp3":  true,
+		"flac": true,
+		"wav":  true,
+		"ape":  true,
+	}
+
+	if !supportedFormats[format] {
+		fmt.Printf("不支持的音频格式: %s，封面嵌入跳过\n", format)
+		return false
+	}
+
 	// 检查ffmpeg是否可用
 	_, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -372,77 +385,42 @@ func embedCover(audioPath string, coverData []byte, format string) bool {
 	// 创建临时输出文件
 	tempOutputPath := audioPath + ".temp_output" + filepath.Ext(audioPath)
 
-	// 根据不同格式构建ffmpeg命令
-	var cmd *exec.Cmd
-	switch format {
-	case "mp3":
-		// MP3格式：使用ffmpeg嵌入封面
-		cmd = exec.Command("ffmpeg", "-i", audioPath, "-i", tempCoverPath,
-			"-map", "0:a", "-map", "1:v", "-c", "copy",
-			"-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)",
-			"-disposition:v", "attached_pic", "-y", tempOutputPath)
-	case "flac":
-		// FLAC格式：使用ffmpeg嵌入封面
-		cmd = exec.Command("ffmpeg", "-i", audioPath, "-i", tempCoverPath,
-			"-map", "0:a", "-map", "1:v", "-c", "copy",
-			"-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)",
-			"-disposition:v", "attached_pic", "-y", tempOutputPath)
-	case "wav":
-		// WAV格式：WAV本身不支持内嵌封面，尝试使用ID3标签或保存为单独文件
-		// 一些播放器支持在WAV文件中使用ID3标签
-		cmd = exec.Command("ffmpeg", "-i", audioPath, "-i", tempCoverPath,
-			"-map", "0:a", "-map", "1:v", "-c", "copy",
-			"-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)",
-			"-disposition:v", "attached_pic", "-y", tempOutputPath)
-	case "ape":
-		// APE格式：APE本身不支持内嵌封面，保存为单独文件
-		fmt.Printf("APE格式不支持内嵌封面，将封面保存为单独文件\n")
+	// 统一的ffmpeg命令，适用于所有四种格式
+	cmd := exec.Command("ffmpeg", "-i", audioPath, "-i", tempCoverPath,
+		"-map", "0:a", "-map", "1:v", "-c", "copy",
+		"-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)",
+		"-disposition:v", "attached_pic", "-y", tempOutputPath)
+
+	// 捕获输出以便调试
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	err = cmd.Run()
+	if err != nil {
+		fmt.Printf("ffmpeg执行失败: %v\n%s\n", err, stderr.String())
+		// 如果ffmpeg失败，尝试保存封面到文件
 		coverPath := audioPath + ".cover.jpg"
 		if err := os.WriteFile(coverPath, coverData, 0644); err == nil {
 			fmt.Printf("封面图片已保存到: %s\n", coverPath)
 			return true
 		}
 		return false
-	default:
-		fmt.Printf("不支持的音频格式: %s，封面嵌入跳过\n", format)
+	}
+
+	// 替换原文件
+	if err := os.Remove(audioPath); err != nil {
+		fmt.Printf("删除原文件失败: %v\n", err)
+		os.Remove(tempOutputPath)
 		return false
 	}
 
-	// 执行ffmpeg命令
-	if cmd != nil {
-		// 捕获输出以便调试
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-
-		err := cmd.Run()
-		if err != nil {
-			fmt.Printf("ffmpeg执行失败: %v\n%s\n", err, stderr.String())
-			// 如果ffmpeg失败，尝试保存封面到文件
-			coverPath := audioPath + ".cover.jpg"
-			if err := os.WriteFile(coverPath, coverData, 0644); err == nil {
-				fmt.Printf("封面图片已保存到: %s\n", coverPath)
-				return true
-			}
-			return false
-		}
-
-		// 替换原文件
-		if err := os.Remove(audioPath); err != nil {
-			fmt.Printf("删除原文件失败: %v\n", err)
-			os.Remove(tempOutputPath)
-			return false
-		}
-
-		if err := os.Rename(tempOutputPath, audioPath); err != nil {
-			fmt.Printf("重命名临时文件失败: %v\n", err)
-			return false
-		}
-
-		fmt.Printf("封面已嵌入到%s文件: %s\n", strings.ToUpper(format), audioPath)
-		return true
+	if err := os.Rename(tempOutputPath, audioPath); err != nil {
+		fmt.Printf("重命名临时文件失败: %v\n", err)
+		return false
 	}
 
-	return false
+	fmt.Printf("封面已嵌入到%s文件: %s\n", strings.ToUpper(format), audioPath)
+	return true
 }
 
 func aesECBDecrypt(key, ciphertext []byte) ([]byte, error) {
