@@ -11,12 +11,11 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/bogem/id3v2"
 )
 
 var musicSuffixList = []string{"mp3", "wav", "ape", "flac"}
@@ -349,87 +348,97 @@ func embedCover(audioPath string, coverData []byte, format string) bool {
 
 	format = strings.ToLower(format)
 
+	// 检查ffmpeg是否可用
+	_, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		fmt.Printf("未找到ffmpeg，无法嵌入封面。请安装ffmpeg并添加到系统PATH中。\n")
+		// 如果ffmpeg不可用，尝试保存封面到文件
+		coverPath := audioPath + ".cover.jpg"
+		if err := os.WriteFile(coverPath, coverData, 0644); err == nil {
+			fmt.Printf("封面图片已保存到: %s\n", coverPath)
+			return true
+		}
+		return false
+	}
+
+	// 保存封面数据到临时文件
+	tempCoverPath := audioPath + ".temp_cover.jpg"
+	if err := os.WriteFile(tempCoverPath, coverData, 0644); err != nil {
+		fmt.Printf("保存临时封面文件失败: %v\n", err)
+		return false
+	}
+	defer os.Remove(tempCoverPath) // 清理临时文件
+
+	// 创建临时输出文件
+	tempOutputPath := audioPath + ".temp_output" + filepath.Ext(audioPath)
+
+	// 根据不同格式构建ffmpeg命令
+	var cmd *exec.Cmd
 	switch format {
 	case "mp3":
-		return embedCoverMP3(audioPath, coverData)
+		// MP3格式：使用ffmpeg嵌入封面
+		cmd = exec.Command("ffmpeg", "-i", audioPath, "-i", tempCoverPath,
+			"-map", "0:a", "-map", "1:v", "-c", "copy",
+			"-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)",
+			"-disposition:v", "attached_pic", "-y", tempOutputPath)
 	case "flac":
-		return embedCoverFLAC(audioPath, coverData)
+		// FLAC格式：使用ffmpeg嵌入封面
+		cmd = exec.Command("ffmpeg", "-i", audioPath, "-i", tempCoverPath,
+			"-map", "0:a", "-map", "1:v", "-c", "copy",
+			"-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)",
+			"-disposition:v", "attached_pic", "-y", tempOutputPath)
 	case "wav":
-		return embedCoverWAV(audioPath, coverData)
+		// WAV格式：WAV本身不支持内嵌封面，尝试使用ID3标签或保存为单独文件
+		// 一些播放器支持在WAV文件中使用ID3标签
+		cmd = exec.Command("ffmpeg", "-i", audioPath, "-i", tempCoverPath,
+			"-map", "0:a", "-map", "1:v", "-c", "copy",
+			"-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)",
+			"-disposition:v", "attached_pic", "-y", tempOutputPath)
 	case "ape":
-		return embedCoverAPE(audioPath, coverData)
+		// APE格式：APE本身不支持内嵌封面，保存为单独文件
+		fmt.Printf("APE格式不支持内嵌封面，将封面保存为单独文件\n")
+		coverPath := audioPath + ".cover.jpg"
+		if err := os.WriteFile(coverPath, coverData, 0644); err == nil {
+			fmt.Printf("封面图片已保存到: %s\n", coverPath)
+			return true
+		}
+		return false
 	default:
 		fmt.Printf("不支持的音频格式: %s，封面嵌入跳过\n", format)
 		return false
 	}
-}
 
-func embedCoverMP3(audioPath string, coverData []byte) bool {
-	tag, err := id3v2.Open(audioPath, id3v2.Options{Parse: true})
-	if err != nil {
-		// 如果文件没有ID3标签，创建一个新的
-		tag, err = id3v2.Open(audioPath, id3v2.Options{Parse: false})
+	// 执行ffmpeg命令
+	if cmd != nil {
+		// 捕获输出以便调试
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+
+		err := cmd.Run()
 		if err != nil {
-			fmt.Printf("打开MP3文件失败: %v\n", err)
+			fmt.Printf("ffmpeg执行失败: %v\n%s\n", err, stderr.String())
+			// 如果ffmpeg失败，尝试保存封面到文件
+			coverPath := audioPath + ".cover.jpg"
+			if err := os.WriteFile(coverPath, coverData, 0644); err == nil {
+				fmt.Printf("封面图片已保存到: %s\n", coverPath)
+				return true
+			}
 			return false
 		}
-	}
-	defer tag.Close()
 
-	// 移除所有现有的图片帧
-	tag.DeleteFrames("APIC")
+		// 替换原文件
+		if err := os.Remove(audioPath); err != nil {
+			fmt.Printf("删除原文件失败: %v\n", err)
+			os.Remove(tempOutputPath)
+			return false
+		}
 
-	// 添加新的封面图片
-	picFrame := id3v2.PictureFrame{
-		Encoding:    id3v2.EncodingUTF8,
-		MimeType:    "image/jpeg",
-		PictureType: id3v2.PTFrontCover,
-		Description: "",
-		Picture:     coverData,
-	}
-	tag.AddFrame("APIC", picFrame)
+		if err := os.Rename(tempOutputPath, audioPath); err != nil {
+			fmt.Printf("重命名临时文件失败: %v\n", err)
+			return false
+		}
 
-	if err := tag.Save(); err != nil {
-		fmt.Printf("保存MP3封面失败: %v\n", err)
-		return false
-	}
-
-	fmt.Printf("封面已嵌入到MP3文件: %s\n", audioPath)
-	return true
-}
-
-func embedCoverFLAC(audioPath string, coverData []byte) bool {
-	// 由于FLAC库的API限制，我们将封面保存到单独的文件
-	// 用户可以使用其他工具手动添加封面
-	fmt.Printf("FLAC格式封面嵌入功能有限，建议使用其他工具手动添加封面: %s\n", audioPath)
-
-	// 尝试创建一个临时的封面文件，方便用户手动添加
-	coverPath := audioPath + ".cover.jpg"
-	if err := os.WriteFile(coverPath, coverData, 0644); err == nil {
-		fmt.Printf("封面图片已保存到: %s，您可以手动添加到FLAC文件中\n", coverPath)
-		return true
-	}
-
-	return false
-}
-
-func embedCoverWAV(audioPath string, coverData []byte) bool {
-	// WAV文件通常使用RIFF标签来存储元数据，包括封面
-	// 我们可以尝试使用ID3标签，因为许多播放器支持在WAV文件中使用ID3标签
-	return embedCoverMP3(audioPath, coverData)
-}
-
-func embedCoverAPE(audioPath string, coverData []byte) bool {
-	// APE文件通常使用APEv2标签
-	// 由于Go标准库没有直接支持APEv2的库，我们可以尝试使用简单的实现
-	// 或者提示用户手动添加封面
-
-	fmt.Printf("APE格式封面嵌入功能有限，建议使用其他工具手动添加封面: %s\n", audioPath)
-
-	// 尝试创建一个临时的封面文件，方便用户手动添加
-	coverPath := audioPath + ".cover.jpg"
-	if err := os.WriteFile(coverPath, coverData, 0644); err == nil {
-		fmt.Printf("封面图片已保存到: %s，您可以手动添加到APE文件中\n", coverPath)
+		fmt.Printf("封面已嵌入到%s文件: %s\n", strings.ToUpper(format), audioPath)
 		return true
 	}
 
